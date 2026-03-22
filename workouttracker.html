@@ -1,0 +1,1100 @@
+import { useState, useEffect, useCallback } from "react";
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+const today = () => new Date().toISOString().slice(0, 10);
+const fmt = (d) => new Date(d + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const confettiColors = ["#f9c74f","#f8961e","#43aa8b","#577590","#f94144","#90be6d","#f3722c"];
+const DAYS_SHORT = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const DAYS_FULL  = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
+const MONTHS     = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+function useStorage(key, init) {
+  const [val, setVal] = useState(() => {
+    try { const s = localStorage.getItem(key); return s ? JSON.parse(s) : init; }
+    catch { return init; }
+  });
+  useEffect(() => { try { localStorage.setItem(key, JSON.stringify(val)); } catch {} }, [key, val]);
+  return [val, setVal];
+}
+
+function calcStreak(dates) {
+  if (!dates || !dates.length) return 0;
+  const sorted = [...new Set(dates)].sort().reverse();
+  let streak = 0, cur = today();
+  for (const d of sorted) {
+    if (d === cur) { streak++; cur = prevDay(cur); }
+    else break;
+  }
+  return streak;
+}
+function prevDay(d) {
+  const dt = new Date(d + "T12:00:00"); dt.setDate(dt.getDate() - 1);
+  return dt.toISOString().slice(0,10);
+}
+function addDays(dateStr, n) {
+  const d = new Date(dateStr + "T12:00:00"); d.setDate(d.getDate()+n);
+  return d.toISOString().slice(0,10);
+}
+function getWeekStart(dateStr) {
+  const d = new Date(dateStr + "T12:00:00");
+  d.setDate(d.getDate() - d.getDay());
+  return d.toISOString().slice(0,10);
+}
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const TABS = [
+  { id:"today",    label:"Today",   icon:"☀️" },
+  { id:"workout",  label:"Workout", icon:"💪" },
+  { id:"meals",    label:"Meals",   icon:"🥗" },
+  { id:"wellness", label:"Wellness",icon:"💚" },
+  { id:"more",     label:"More",    icon:"⋯"  },
+];
+const MORE_TABS = [
+  { id:"meds",    label:"Meds",    icon:"💊" },
+  { id:"recipes", label:"Recipes", icon:"🍳" },
+  { id:"stats",   label:"Progress",icon:"📈" },
+];
+const MOODS        = ["😩","😕","😐","🙂","😄"];
+const MOOD_LABELS  = ["Rough","Low","Okay","Good","Great"];
+const MUSCLE_GROUPS= ["Full Body","Upper Body","Lower Body","Push","Pull","Legs","Core","Cardio","Rest","Flexibility"];
+const MEAL_TYPES   = ["Breakfast","Lunch","Dinner","Snack"];
+const GROCERY_CATS = ["Produce","Protein","Dairy","Grains","Pantry","Frozen","Beverages","Other"];
+const FOCUS_COLOR  = {
+  Push:"#f8961e", Pull:"#577590", Legs:"#90be6d", Core:"#f9c74f", Cardio:"#f94144",
+  "Full Body":"#43aa8b", "Upper Body":"#f3722c", "Lower Body":"#a8dadc",
+  Rest:"#445566", Flexibility:"#c77dff"
+};
+
+// ── Shared style factory (called once, passed as prop) ────────────────────────
+const makeStyles = () => ({
+  app:      {fontFamily:"'DM Sans',sans-serif",minHeight:"100vh",background:"#f4f6fa",color:"#1a1a2e",maxWidth:480,margin:"0 auto",position:"relative",paddingBottom:90},
+  header:   {padding:"26px 16px 0",background:"linear-gradient(180deg,#ffffff 0%,#f4f6fa 100%)"},
+  greeting: {fontSize:20,fontWeight:800,color:"#e07b00",marginBottom:2,letterSpacing:"-0.3px"},
+  subtext:  {fontSize:11.5,color:"#8890aa"},
+  statsRow: {display:"flex",gap:7,margin:"12px 0 0"},
+  statCard: {flex:1,background:"#ffffff",borderRadius:13,padding:"9px 10px",border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"},
+  statNum:  {fontSize:18,fontWeight:800,color:"#e07b00"},
+  statLabel:{fontSize:9.5,color:"#8890aa",marginTop:1},
+  tabs:     {position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:480,background:"#ffffffee",backdropFilter:"blur(20px)",borderTop:"1px solid #e2e6f0",display:"flex",zIndex:100},
+  tab:      {flex:1,padding:"8px 0 12px",display:"flex",flexDirection:"column",alignItems:"center",gap:2,cursor:"pointer",border:"none",background:"transparent",color:"#aab0c8",fontSize:9.5,fontFamily:"inherit",transition:"color .2s"},
+  tabActive:{color:"#e07b00"},
+  content:  {padding:"13px 13px 0"},
+  secTitle: {fontSize:14.5,fontWeight:700,color:"#e07b00",marginBottom:9,display:"flex",alignItems:"center",gap:7},
+  card:     {background:"#ffffff",borderRadius:16,padding:"11px 13px",marginBottom:7,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001",display:"flex",alignItems:"center",gap:11,cursor:"pointer",transition:"all .15s"},
+  cardDone: {background:"#edfaf4",border:"1px solid #b2dfc8"},
+  check:    {width:25,height:25,borderRadius:8,border:"2px solid #d0d6e8",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,transition:"all .2s"},
+  checkDone:{background:"#43aa8b",border:"2px solid #43aa8b"},
+  cardTxt:  {flex:1,fontSize:13.5,fontWeight:500,color:"#1a1a2e"},
+  cardTxtD: {textDecoration:"line-through",color:"#a0b0a0"},
+  streak:   {fontSize:10,color:"#c06000",fontWeight:700,background:"#fff3d6",padding:"2px 7px",borderRadius:20},
+  input:    {width:"100%",background:"#f8f9fc",border:"1.5px solid #d0d6e8",borderRadius:11,padding:"10px 12px",color:"#1a1a2e",fontSize:16,fontFamily:"inherit",boxSizing:"border-box",outline:"none"},
+  btn:      {background:"#e07b00",color:"#ffffff",border:"none",borderRadius:11,padding:"10px 17px",fontFamily:"inherit",fontWeight:700,fontSize:13.5,cursor:"pointer"},
+  btnG:     {background:"transparent",color:"#e07b00",border:"1.5px solid #e07b0055",borderRadius:11,padding:"7px 14px",fontFamily:"inherit",fontWeight:600,fontSize:12,cursor:"pointer"},
+  btnD:     {background:"transparent",color:"#d63031",border:"1.5px solid #d6303155",borderRadius:11,padding:"7px 14px",fontFamily:"inherit",fontWeight:600,fontSize:12,cursor:"pointer"},
+  segRow:   {display:"flex",gap:5,marginBottom:12,background:"#e8ecf5",borderRadius:13,padding:4},
+  seg:      {flex:1,padding:"7px",borderRadius:10,border:"none",background:"transparent",color:"#8890aa",fontFamily:"inherit",fontSize:12,fontWeight:600,cursor:"pointer",transition:"all .15s"},
+  segA:     {background:"#e07b00",color:"#ffffff"},
+  recCard:  {background:"#ffffff",borderRadius:16,padding:"13px",marginBottom:7,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"},
+  tag:      {background:"#eef0f8",color:"#5566aa",borderRadius:20,padding:"2px 8px",fontSize:11,marginRight:3,display:"inline-block",marginBottom:2},
+  delBtn:   {background:"none",border:"none",color:"#cc8888",cursor:"pointer",fontSize:15,padding:"3px",lineHeight:1},
+});
+
+// ── Confetti ──────────────────────────────────────────────────────────────────
+function Confetti({ active, onDone }) {
+  const [particles, setParticles] = useState([]);
+  useEffect(() => {
+    if (!active) return;
+    setParticles(Array.from({length:48}, (_,i) => ({
+      id:i, x:Math.random()*100, delay:Math.random()*0.6,
+      color:confettiColors[i%confettiColors.length],
+      size:6+Math.random()*8, drift:(Math.random()-0.5)*120,
+    })));
+    const t = setTimeout(() => { setParticles([]); onDone?.(); }, 2500);
+    return () => clearTimeout(t);
+  }, [active]);
+  if (!particles.length) return null;
+  return (
+    <div style={{position:"fixed",inset:0,pointerEvents:"none",zIndex:9999,overflow:"hidden"}}>
+      {particles.map(p => (
+        <div key={p.id} style={{
+          position:"absolute", left:`${p.x}%`, top:"-20px",
+          width:p.size, height:p.size, borderRadius:"2px",
+          background:p.color, opacity:0,
+          animation:`confettiFall 2.2s ${p.delay}s ease-in forwards`,
+          "--drift":`${p.drift}px`,
+        }}/>
+      ))}
+      <style>{`@keyframes confettiFall{0%{transform:translateY(0) translateX(0) rotate(0deg);opacity:1}100%{transform:translateY(110vh) translateX(var(--drift)) rotate(720deg);opacity:0}}`}</style>
+    </div>
+  );
+}
+
+function Toast({ msg, onClose }) {
+  useEffect(() => { const t=setTimeout(onClose,3000); return()=>clearTimeout(t); }, []);
+  return (
+    <div style={{position:"fixed",bottom:90,left:"50%",transform:"translateX(-50%)",
+      background:"#1a1a2e",color:"#f9c74f",padding:"12px 24px",borderRadius:40,
+      fontFamily:"'DM Sans',sans-serif",fontWeight:600,fontSize:14,
+      boxShadow:"0 8px 32px #0008",zIndex:9998,animation:"toastIn .3s ease",
+      border:"1.5px solid #f9c74f44",display:"flex",alignItems:"center",gap:10,whiteSpace:"nowrap",maxWidth:"88vw",
+    }}>
+      <span style={{fontSize:18}}>🎉</span> {msg}
+      <style>{`@keyframes toastIn{from{opacity:0;transform:translateX(-50%) translateY(20px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}`}</style>
+    </div>
+  );
+}
+
+function Modal({ title, onClose, children }) {
+  return (
+    <div style={{position:"fixed",inset:0,background:"#00000066",zIndex:500,display:"flex",alignItems:"flex-end",justifyContent:"center"}} onClick={onClose}>
+      <div style={{background:"#ffffff",borderRadius:"22px 22px 0 0",padding:18,width:"100%",maxWidth:480,maxHeight:"85vh",overflowY:"auto",animation:"slideUp .25s ease"}} onClick={e=>e.stopPropagation()}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <div style={{fontWeight:700,fontSize:15,color:"#e07b00"}}>{title}</div>
+          <button style={{background:"none",border:"none",color:"#555",fontSize:24,cursor:"pointer",lineHeight:1}} onClick={onClose}>×</button>
+        </div>
+        {children}
+      </div>
+      <style>{`@keyframes slideUp{from{transform:translateY(100%)}to{transform:translateY(0)}}`}</style>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// All sections are TOP-LEVEL components — this is the key fix.
+// Defining them inside App() caused them to be re-created on every render,
+// which unmounted/remounted inputs on every keystroke.
+// ══════════════════════════════════════════════════════════════════════════════
+
+function WorkoutSection({ s, workoutProgram, setWorkoutProgram, workoutLog, logWorkout }) {
+  const [workoutView,  setWorkoutView]  = useState("program");
+  const [selectedDay,  setSelectedDay]  = useState(DAYS_SHORT[new Date().getDay()]);
+  const [editExercise, setEditExercise] = useState(null);
+  const [newExercise,  setNewExercise]  = useState({name:"",sets:"3",reps:"10",notes:""});
+
+  const dayData = workoutProgram.days[selectedDay] || {focus:"Rest", exercises:[]};
+
+  const addExercise = () => {
+    if (!newExercise.name.trim()) return;
+    const ex = {...newExercise, id:Date.now()};
+    setWorkoutProgram(p => ({...p,
+      days:{...p.days, [editExercise]:{...p.days[editExercise],
+        exercises:[...(p.days[editExercise]?.exercises||[]), ex]
+      }}
+    }));
+    setNewExercise({name:"",sets:"3",reps:"10",notes:""});
+    setEditExercise(null);
+  };
+
+  const removeExercise = (day, exId) => {
+    setWorkoutProgram(p => ({...p,
+      days:{...p.days, [day]:{...p.days[day],
+        exercises:p.days[day].exercises.filter(e=>e.id!==exId)
+      }}
+    }));
+  };
+
+  const setDayFocus = (day, focus) => {
+    setWorkoutProgram(p => ({...p, days:{...p.days, [day]:{...p.days[day], focus}}}));
+  };
+
+  return (
+    <div>
+      <div style={{...s.secTitle, justifyContent:"space-between"}}>
+        <span>💪 Workout Planner</span>
+        <div style={{display:"flex",gap:5,background:"#ffffff",borderRadius:11,padding:3}}>
+          <button style={{...s.seg,...(workoutView==="program"?s.segA:{})}} onClick={()=>setWorkoutView("program")}>Program</button>
+          <button style={{...s.seg,...(workoutView==="log"?s.segA:{})}} onClick={()=>setWorkoutView("log")}>Log</button>
+        </div>
+      </div>
+
+      {workoutView==="program" && <>
+        {/* Program name */}
+        <div style={{background:"#ffffff",borderRadius:16,padding:"11px 13px",marginBottom:9,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"}}>
+          <div style={{fontSize:10,color:"#55558a",marginBottom:4}}>Program Name</div>
+          <input
+            style={{...s.input,padding:0,background:"transparent",border:"none",color:"#e07b00",fontWeight:700,fontSize:15}}
+            value={workoutProgram.programName}
+            onChange={e=>setWorkoutProgram(p=>({...p,programName:e.target.value}))}
+          />
+        </div>
+
+        {/* Day pills */}
+        <div style={{display:"flex",gap:5,marginBottom:11,overflowX:"auto",paddingBottom:2}}>
+          {DAYS_SHORT.map(d=>{
+            const focus   = workoutProgram.days[d]?.focus||"Rest";
+            const isActive= selectedDay===d;
+            const isToday = DAYS_SHORT[new Date().getDay()]===d;
+            return (
+              <div key={d} onClick={()=>setSelectedDay(d)} style={{
+                minWidth:42,padding:"8px 4px",borderRadius:13,textAlign:"center",cursor:"pointer",flexShrink:0,
+                background:isActive?"#e07b00":"#ffffff",
+                border:`1.5px solid ${isToday&&!isActive?"#e07b0055":"#e2e6f0"}`,
+                color:isActive?"#ffffff":"#555",transition:"all .15s",
+              }}>
+                <div style={{fontSize:10,fontWeight:700,marginBottom:2}}>{d}</div>
+                <div style={{fontSize:8.5,opacity:.65}}>{focus.slice(0,5)}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Focus selector */}
+        <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
+          <div style={{fontSize:12,fontWeight:600,color:"#999",flexShrink:0}}>{DAYS_FULL[DAYS_SHORT.indexOf(selectedDay)]} ·</div>
+          <select
+            style={{...s.input,flex:1,padding:"6px 10px",color:FOCUS_COLOR[dayData.focus]||"#ccc",fontWeight:700,fontSize:13}}
+            value={dayData.focus}
+            onChange={e=>setDayFocus(selectedDay,e.target.value)}
+          >
+            {MUSCLE_GROUPS.map(g=><option key={g} value={g}>{g}</option>)}
+          </select>
+        </div>
+
+        {dayData.focus==="Rest"
+          ? <div style={{textAlign:"center",color:"#aaa",padding:"18px 0",fontSize:13}}>😴 Rest day — recovery is part of progress!</div>
+          : <>
+              {(dayData.exercises||[]).map(ex=>(
+                <div key={ex.id} style={{...s.card,cursor:"default"}}>
+                  <div style={{width:30,height:30,borderRadius:9,background:(FOCUS_COLOR[dayData.focus]||"#aaa")+"22",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:14}}>🏋️</div>
+                  <div style={{flex:1}}>
+                    <div style={{fontWeight:700,fontSize:13.5}}>{ex.name}</div>
+                    <div style={{fontSize:11,color:"#6666a0"}}>{ex.sets} sets × {ex.reps}{ex.notes?` · ${ex.notes}`:""}</div>
+                  </div>
+                  <button style={s.delBtn} onClick={()=>removeExercise(selectedDay,ex.id)}>✕</button>
+                </div>
+              ))}
+              {(dayData.exercises||[]).length===0 && <div style={{color:"#bbb",fontSize:12,textAlign:"center",padding:"10px 0"}}>No exercises yet for this day</div>}
+              <button style={{...s.btnG,width:"100%",marginTop:4}} onClick={()=>setEditExercise(selectedDay)}>+ Add Exercise</button>
+            </>
+        }
+      </>}
+
+      {workoutView==="log" && <>
+        <div style={{fontSize:11.5,color:"#8890aa",marginBottom:9}}>Tap any day to mark complete</div>
+        {Array.from({length:28},(_,i)=>{
+          const d        = addDays(addDays(today(),-27),i);
+          const log      = workoutLog[d];
+          const dow      = DAYS_SHORT[new Date(d+"T12:00:00").getDay()];
+          const dayFocus = workoutProgram.days[dow]?.focus||"Rest";
+          const isToday  = d===today();
+          return (
+            <div key={d} style={{...s.card,...(log?.completed?s.cardDone:{})}} onClick={()=>logWorkout(d)}>
+              <div style={{...s.check,...(log?.completed?s.checkDone:{})}}>
+                {log?.completed&&<span style={{color:"#fff",fontSize:11}}>✓</span>}
+              </div>
+              <div style={{flex:1}}>
+                <div style={{fontSize:13,fontWeight:600}}>{isToday?"Today ⭐":fmt(d)} <span style={{fontSize:10,color:"#55558a"}}>({dow})</span></div>
+                <div style={{fontSize:11,color:FOCUS_COLOR[dayFocus]||"#666",marginTop:1}}>{dayFocus}</div>
+              </div>
+              {isToday&&!log?.completed&&<span style={{fontSize:11,color:"#e07b00",fontWeight:600}}>Log it →</span>}
+            </div>
+          );
+        })}
+      </>}
+
+      {editExercise && (
+        <Modal title={`Add Exercise — ${editExercise}`} onClose={()=>setEditExercise(null)}>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            <input
+              style={s.input} placeholder="Exercise name (e.g. Bench Press)" autoFocus
+              value={newExercise.name}
+              onChange={e=>setNewExercise(p=>({...p,name:e.target.value}))}
+              onKeyDown={e=>e.key==="Enter"&&addExercise()}
+            />
+            <div style={{display:"flex",gap:8}}>
+              <div style={{flex:1}}>
+                <div style={{fontSize:11,color:"#55558a",marginBottom:3}}>Sets</div>
+                <input style={s.input} type="number" min="1" value={newExercise.sets} onChange={e=>setNewExercise(p=>({...p,sets:e.target.value}))}/>
+              </div>
+              <div style={{flex:1}}>
+                <div style={{fontSize:11,color:"#55558a",marginBottom:3}}>Reps / Duration</div>
+                <input style={s.input} value={newExercise.reps} onChange={e=>setNewExercise(p=>({...p,reps:e.target.value}))} placeholder="10 or 30s"/>
+              </div>
+            </div>
+            <input style={s.input} placeholder="Notes (weight, tempo, etc.)" value={newExercise.notes} onChange={e=>setNewExercise(p=>({...p,notes:e.target.value}))}/>
+            <div style={{display:"flex",gap:8,marginTop:2}}>
+              <button style={{...s.btn,flex:1}} onClick={addExercise}>Add</button>
+              <button style={{...s.btnG,flex:1}} onClick={()=>setEditExercise(null)}>Cancel</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ── Meals Section ─────────────────────────────────────────────────────────────
+function MealsSection({ s, mealPlan, setMealPlan, grocery, setGrocery }) {
+  const [mealView,    setMealView]    = useState("week");
+  const [mealNavDate, setMealNavDate] = useState(today());
+  const [editMeal,    setEditMeal]    = useState(null);
+  const [mealInput,   setMealInput]   = useState("");
+  const [showGrocery, setShowGrocery] = useState(false);
+  const [newGrocery,  setNewGrocery]  = useState({text:"",category:"Produce"});
+
+  const checkedCount = grocery.filter(g=>g.checked).length;
+  const weekStart    = getWeekStart(mealNavDate);
+  const weekDates    = Array.from({length:7},(_,i)=>addDays(weekStart,i));
+  const firstOfMon   = new Date(mealNavDate.slice(0,7)+"-01T12:00:00");
+  const daysInMon    = new Date(firstOfMon.getFullYear(),firstOfMon.getMonth()+1,0).getDate();
+  const startDow     = firstOfMon.getDay();
+
+  const groceryByCat = GROCERY_CATS.reduce((acc,cat)=>{
+    const items = grocery.filter(g=>g.category===cat);
+    if (items.length) acc[cat]=items;
+    return acc;
+  },{});
+
+  const saveMeal = () => {
+    if (!mealInput.trim()||!editMeal) return;
+    setMealPlan(p=>({...p,[editMeal.date]:{...(p[editMeal.date]||{}),[editMeal.type]:mealInput.trim()}}));
+    setEditMeal(null); setMealInput("");
+  };
+  const clearMeal = (date,type) => {
+    setMealPlan(p=>{ const d={...p}; if(d[date]){const nd={...d[date]};delete nd[type];d[date]=nd;} return d; });
+  };
+  const addGrocery = () => {
+    if (!newGrocery.text.trim()) return;
+    setGrocery(p=>[...p,{id:Date.now(),...newGrocery,checked:false}]);
+    setNewGrocery(p=>({...p,text:""}));
+  };
+
+  return (
+    <div>
+      {!showGrocery ? <>
+        <div style={{...s.secTitle,justifyContent:"space-between"}}>
+          <span>🥗 Meal Planner</span>
+          <button style={{...s.btnG,display:"flex",alignItems:"center",gap:5}} onClick={()=>setShowGrocery(true)}>
+            🛒
+            {grocery.length>0&&<span style={{background:"#f9c74f",color:"#0b0b18",borderRadius:20,padding:"0 5px",fontSize:10,fontWeight:800,minWidth:16,textAlign:"center"}}>{grocery.length-checkedCount}</span>}
+          </button>
+        </div>
+
+        <div style={s.segRow}>
+          <button style={{...s.seg,...(mealView==="week"?s.segA:{})}} onClick={()=>setMealView("week")}>Week</button>
+          <button style={{...s.seg,...(mealView==="month"?s.segA:{})}} onClick={()=>setMealView("month")}>Month</button>
+        </div>
+
+        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
+          <button style={{...s.btnG,padding:"5px 12px"}} onClick={()=>setMealNavDate(p=>mealView==="week"?addDays(getWeekStart(p),-7):addDays(p.slice(0,7)+"-15",-32).slice(0,7)+"-01")}>‹</button>
+          <div style={{fontSize:13,fontWeight:600,color:"#ccc"}}>
+            {mealView==="week"?`${fmt(weekStart)} – ${fmt(addDays(weekStart,6))}`:`${MONTHS[firstOfMon.getMonth()]} ${firstOfMon.getFullYear()}`}
+          </div>
+          <button style={{...s.btnG,padding:"5px 12px"}} onClick={()=>setMealNavDate(p=>mealView==="week"?addDays(getWeekStart(p),7):addDays(p.slice(0,7)+"-15",20).slice(0,7)+"-01")}>›</button>
+        </div>
+
+        {mealView==="week" && weekDates.map(date=>{
+          const isToday=date===today();
+          const meals=mealPlan[date]||{};
+          const dow=DAYS_SHORT[new Date(date+"T12:00:00").getDay()];
+          return (
+            <div key={date} style={{background:"#ffffff",borderRadius:16,marginBottom:8,boxShadow:"0 1px 4px #0001",border:`1.5px solid ${isToday?"#f9c74f44":"#20203e"}`,overflow:"hidden"}}>
+              <div style={{padding:"8px 13px",borderBottom:"1px solid #f0f2f8",display:"flex",alignItems:"center",gap:8}}>
+                <div style={{fontWeight:700,fontSize:13,color:isToday?"#f9c74f":"#ccc"}}>{isToday?"Today ⭐":dow}</div>
+                <div style={{fontSize:11,color:"#55558a"}}>{fmt(date)}</div>
+              </div>
+              <div style={{padding:"8px 13px 10px",display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
+                {MEAL_TYPES.map(type=>(
+                  <div key={type} style={{background:"#f4f6fa",borderRadius:10,padding:"7px 9px",cursor:"pointer",minHeight:44}}
+                    onClick={()=>{setEditMeal({date,type});setMealInput(meals[type]||"");}}>
+                    <div style={{fontSize:9,color:"#8890aa",fontWeight:700,textTransform:"uppercase",letterSpacing:.4,marginBottom:3}}>{type}</div>
+                    {meals[type]
+                      ? <div style={{fontSize:12,color:"#ddd",lineHeight:1.3}}>{meals[type]}</div>
+                      : <div style={{fontSize:11,color:"#c0c8e0",fontStyle:"italic"}}>+ add</div>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+
+        {mealView==="month" && (
+          <div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:4}}>
+              {DAYS_SHORT.map(d=><div key={d} style={{textAlign:"center",fontSize:9.5,color:"#55558a",padding:"3px 0",fontWeight:700}}>{d}</div>)}
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2}}>
+              {Array.from({length:startDow},(_,i)=><div key={"e"+i}/>)}
+              {Array.from({length:daysInMon},(_,i)=>{
+                const n=i+1;
+                const d=`${mealNavDate.slice(0,7)}-${String(n).padStart(2,"0")}`;
+                const meals=mealPlan[d]||{};
+                const mealCount=MEAL_TYPES.filter(t=>meals[t]).length;
+                const isToday=d===today();
+                return (
+                  <div key={d} onClick={()=>{setMealNavDate(d);setMealView("week");}}
+                    style={{aspectRatio:"1",background:"#ffffff",borderRadius:8,padding:"3px",cursor:"pointer",
+                      border:`1.5px solid ${isToday?"#e07b00":"#e2e6f0"}`,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2}}>
+                    <div style={{fontSize:11,fontWeight:isToday?800:500,color:isToday?"#e07b00":"#555"}}>{n}</div>
+                    {mealCount>0&&<div style={{display:"flex",gap:1}}>
+                      {Array.from({length:mealCount},(_,j)=><div key={j} style={{width:4,height:4,borderRadius:"50%",background:"#43aa8b"}}/>)}
+                    </div>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </> : <>
+        {/* GROCERY */}
+        <div style={{...s.secTitle,justifyContent:"space-between"}}>
+          <span>🛒 Grocery List</span>
+          <div style={{display:"flex",gap:6}}>
+            {checkedCount>0&&<button style={s.btnD} onClick={()=>setGrocery(p=>p.filter(g=>!g.checked))}>Clear ({checkedCount})</button>}
+            <button style={s.btnG} onClick={()=>setShowGrocery(false)}>← Meals</button>
+          </div>
+        </div>
+        <div style={{background:"#ffffff",borderRadius:16,padding:"11px 13px",marginBottom:9,border:"1px solid #20203e"}}>
+          <div style={{display:"flex",gap:7,marginBottom:7}}>
+            <input style={{...s.input,flex:1}} placeholder="Add item…" value={newGrocery.text}
+              onChange={e=>setNewGrocery(p=>({...p,text:e.target.value}))}
+              onKeyDown={e=>e.key==="Enter"&&addGrocery()} autoFocus/>
+            <button style={s.btn} onClick={addGrocery}>+</button>
+          </div>
+          <select style={{...s.input,padding:"7px 10px",fontSize:12}} value={newGrocery.category} onChange={e=>setNewGrocery(p=>({...p,category:e.target.value}))}>
+            {GROCERY_CATS.map(c=><option key={c}>{c}</option>)}
+          </select>
+        </div>
+        {grocery.length===0&&<div style={{color:"#bbb",fontSize:13,textAlign:"center",marginTop:28}}>Your cart is empty 🛒</div>}
+        {Object.entries(groceryByCat).map(([cat,items])=>(
+          <div key={cat} style={{marginBottom:11}}>
+            <div style={{fontSize:10.5,fontWeight:700,color:"#8890aa",textTransform:"uppercase",letterSpacing:.5,marginBottom:5,marginLeft:3}}>{cat}</div>
+            {items.map(g=>(
+              <div key={g.id} style={{...s.card,opacity:g.checked?.55:1}} onClick={()=>setGrocery(p=>p.map(x=>x.id===g.id?{...x,checked:!x.checked}:x))}>
+                <div style={{...s.check,...(g.checked?s.checkDone:{})}}>
+                  {g.checked&&<span style={{color:"#fff",fontSize:11}}>✓</span>}
+                </div>
+                <span style={{flex:1,fontSize:13,textDecoration:g.checked?"line-through":"none",color:g.checked?"#445":"#ddd"}}>{g.text}</span>
+                <button style={s.delBtn} onClick={e=>{e.stopPropagation();setGrocery(p=>p.filter(x=>x.id!==g.id))}}>✕</button>
+              </div>
+            ))}
+          </div>
+        ))}
+      </>}
+
+      {editMeal&&(
+        <Modal title={`${editMeal.type} · ${fmt(editMeal.date)}`} onClose={()=>setEditMeal(null)}>
+          <div style={{display:"flex",flexDirection:"column",gap:8}}>
+            <textarea style={{...s.input,resize:"none",height:90,fontSize:15}} placeholder={`What's for ${editMeal.type.toLowerCase()}?`}
+              value={mealInput} onChange={e=>setMealInput(e.target.value)} autoFocus/>
+            <div style={{display:"flex",gap:7}}>
+              <button style={{...s.btn,flex:1}} onClick={saveMeal}>Save</button>
+              {mealPlan[editMeal.date]?.[editMeal.type]&&
+                <button style={{...s.btnD,flex:1}} onClick={()=>{clearMeal(editMeal.date,editMeal.type);setEditMeal(null);}}>Remove</button>}
+              <button style={s.btnG} onClick={()=>setEditMeal(null)}>Cancel</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+
+// ── Calendar Nav ──────────────────────────────────────────────────────────────
+function CalendarNav({ s, viewDate, setViewDate, tasks, moods, workoutLog, mealPlan }) {
+  const [calMonth, setCalMonth] = useState(viewDate.slice(0,7));
+
+  const yr       = parseInt(calMonth.slice(0,4));
+  const mo       = parseInt(calMonth.slice(5,7)) - 1;
+  const daysInMo = new Date(yr, mo+1, 0).getDate();
+  const startDow = new Date(yr, mo, 1).getDay();
+  const todayStr = today();
+
+  const prevMonth = () => {
+    const d = new Date(yr, mo-1, 1);
+    setCalMonth(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
+  };
+  const nextMonth = () => {
+    const d = new Date(yr, mo+1, 1);
+    setCalMonth(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`);
+  };
+
+  return (
+    <div style={{background:"#ffffff",borderRadius:20,padding:"14px 14px 12px",marginBottom:14,
+      border:"1px solid #e2e6f0",boxShadow:"0 2px 8px #0001"}}>
+
+      {/* Month nav row */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
+        <button style={{...s.btnG,padding:"4px 12px",fontSize:16,lineHeight:1}} onClick={prevMonth}>‹</button>
+        <div style={{fontWeight:700,fontSize:14,color:"#1a1a2e"}}>
+          {new Date(yr,mo,1).toLocaleDateString("en-US",{month:"long",year:"numeric"})}
+        </div>
+        <button style={{...s.btnG,padding:"4px 12px",fontSize:16,lineHeight:1}} onClick={nextMonth}>›</button>
+      </div>
+
+      {/* Day headers */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3,marginBottom:4}}>
+        {DAYS_SHORT.map(d=>(
+          <div key={d} style={{textAlign:"center",fontSize:9.5,fontWeight:700,color:"#aab0c8",padding:"2px 0"}}>{d}</div>
+        ))}
+      </div>
+
+      {/* Day cells */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3}}>
+        {Array.from({length:startDow},(_,i)=><div key={"e"+i}/>)}
+        {Array.from({length:daysInMo},(_,i)=>{
+          const n   = i+1;
+          const dateStr = `${yr}-${String(mo+1).padStart(2,"0")}-${String(n).padStart(2,"0")}`;
+          const isToday    = dateStr === todayStr;
+          const isSelected = dateStr === viewDate;
+          const isFuture   = dateStr > todayStr;
+
+          // Dots: habit done, workout done, has meals
+          const habitDone   = tasks.some(t=>t.dates.includes(dateStr));
+          const workoutDone = workoutLog[dateStr]?.completed;
+          const hasMeal     = MEAL_TYPES.some(t=>mealPlan[dateStr]?.[t]);
+          const moodVal     = moods[dateStr] ?? -1;
+
+          return (
+            <div key={dateStr}
+              onClick={()=>{ setViewDate(dateStr); setCalMonth(dateStr.slice(0,7)); }}
+              style={{
+                aspectRatio:"1",borderRadius:10,display:"flex",flexDirection:"column",
+                alignItems:"center",justifyContent:"center",gap:2,cursor:"pointer",
+                background: isSelected ? "#e07b00" : isToday ? "#fff8ee" : "#f8f9fc",
+                border: isSelected ? "none" : isToday ? "1.5px solid #e07b00" : "1.5px solid transparent",
+                transition:"all .15s",
+              }}>
+              <div style={{
+                fontSize:12, fontWeight: isToday||isSelected ? 800 : 400,
+                color: isSelected ? "#fff" : isToday ? "#e07b00" : isFuture ? "#c0c8d8" : "#1a1a2e",
+              }}>{n}</div>
+              {!isFuture && (habitDone||workoutDone||hasMeal||moodVal>=0) && (
+                <div style={{display:"flex",gap:2}}>
+                  {habitDone   && <div style={{width:4,height:4,borderRadius:"50%",background:isSelected?"#fff":"#43aa8b"}}/>}
+                  {workoutDone && <div style={{width:4,height:4,borderRadius:"50%",background:isSelected?"#fff":"#f8961e"}}/>}
+                  {hasMeal     && <div style={{width:4,height:4,borderRadius:"50%",background:isSelected?"#fff":"#577590"}}/>}
+                  {moodVal>=0  && <div style={{width:4,height:4,borderRadius:"50%",background:isSelected?"#fff":"#c77dff"}}/>}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Legend */}
+      <div style={{display:"flex",gap:12,marginTop:10,paddingTop:10,borderTop:"1px solid #f0f2f8",flexWrap:"wrap"}}>
+        {[
+          {color:"#43aa8b",label:"Habit"},
+          {color:"#f8961e",label:"Workout"},
+          {color:"#577590",label:"Meal"},
+          {color:"#c77dff",label:"Mood"},
+        ].map(({color,label})=>(
+          <div key={label} style={{display:"flex",alignItems:"center",gap:4}}>
+            <div style={{width:7,height:7,borderRadius:"50%",background:color}}/>
+            <span style={{fontSize:10,color:"#8890aa"}}>{label}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Today Section ─────────────────────────────────────────────────────────────
+function TodaySection({ s, tasks, setTasks, meds, moods, setMoods, workoutProgram, workoutLog, logWorkout, mealPlan, setMealPlan, celebrate, toggleTask, toggleMed, setTab, viewDate, setViewDate, grocery }) {
+  const [showTaskForm, setShowTaskForm] = useState(false);
+  const [newTask,      setNewTask]      = useState("");
+  const isToday     = viewDate === today();
+  const viewDt      = new Date(viewDate + "T12:00:00");
+  const viewDow     = DAYS_SHORT[viewDt.getDay()];
+  const todayMood   = moods[viewDate] ?? null;
+  const todayWorkout= workoutLog[viewDate]?.completed;
+  const todayWPlan  = workoutProgram.days[viewDow];
+  const todayMeals  = mealPlan[viewDate] || {};
+
+  const addTask = () => {
+    if (!newTask.trim()) return;
+    setTasks(p=>[...p,{id:Date.now(),text:newTask.trim(),category:"general",dates:[]}]);
+    setNewTask(""); setShowTaskForm(false);
+  };
+
+  return (
+    <div>
+      {/* Calendar navigation */}
+      <CalendarNav s={s} viewDate={viewDate} setViewDate={setViewDate} tasks={tasks} moods={moods} workoutLog={workoutLog} mealPlan={mealPlan}/>
+
+      {/* Date header */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
+        <div style={{fontWeight:700,fontSize:15,color:"#1a1a2e"}}>
+          {isToday ? "Today" : viewDt.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"})}
+        </div>
+        {!isToday && (
+          <button style={{...s.btnG,padding:"5px 12px",fontSize:12}} onClick={()=>setViewDate(today())}>
+            Back to Today
+          </button>
+        )}
+      </div>
+
+      <div style={s.secTitle}>😌 {isToday?"Today's":"Day's"} Mood</div>
+      <div style={{display:"flex",gap:5,marginBottom:14}}>
+        {MOODS.map((m,i)=>(
+          <button key={i} style={{flex:1,padding:"9px 3px",borderRadius:12,border:`2px solid ${todayMood===i?"#e07b00":"#e2e6f0"}`,
+            background:todayMood===i?"#fff8ee":"#ffffff",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:3,transition:"all .2s"}}
+            onClick={()=>{setMoods(p=>({...p,[viewDate]:i}));if(i===4)celebrate("Feeling great! 😄");}}>
+            <span style={{fontSize:18}}>{m}</span>
+            <span style={{fontSize:9,color:"#55558a"}}>{MOOD_LABELS[i]}</span>
+          </button>
+        ))}
+      </div>
+
+      <div style={s.secTitle}>💪 Today's Workout</div>
+      <div style={{background:"#ffffff",borderRadius:16,padding:"11px 13px",marginBottom:11,boxShadow:"0 1px 4px #0001",
+        border:`1.5px solid ${todayWorkout?"#43aa8b":"#e2e6f0"}`,cursor:"pointer"}} onClick={()=>logWorkout(viewDate)}>
+        <div style={{display:"flex",alignItems:"center",gap:10}}>
+          <div style={{width:38,height:38,borderRadius:12,background:(FOCUS_COLOR[todayWPlan?.focus]||"#555")+"22",
+            display:"flex",alignItems:"center",justifyContent:"center",fontSize:19,flexShrink:0}}>
+            {todayWorkout?"✅":"💪"}
+          </div>
+          <div style={{flex:1}}>
+            <div style={{fontWeight:700,fontSize:13.5,color:todayWorkout?"#43aa8b":"#e07b00"}}>
+              {todayWorkout?"Workout Complete! 🎉":isToday?"Tap to log workout":"Mark as done"}
+            </div>
+            <div style={{fontSize:11,color:FOCUS_COLOR[todayWPlan?.focus]||"#666",marginTop:1}}>
+              {todayWPlan?.focus||"Rest"}{todayWPlan?.exercises?.length>0?` · ${todayWPlan.exercises.length} exercises`:""}
+            </div>
+          </div>
+        </div>
+        {todayWPlan?.exercises?.length>0&&(
+          <div style={{marginTop:9,display:"flex",flexWrap:"wrap",gap:4}}>
+            {todayWPlan.exercises.map(ex=><span key={ex.id} style={s.tag}>{ex.name} {ex.sets}×{ex.reps}</span>)}
+          </div>
+        )}
+      </div>
+
+      <div style={{...s.secTitle,justifyContent:"space-between"}}>
+        <span>🥗 Today's Meals</span>
+        <button style={s.btnG} onClick={()=>setTab("meals")}>Plan →</button>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:12}}>
+        {MEAL_TYPES.map(type=>(
+          <div key={type} style={{background:"#ffffff",borderRadius:13,padding:"9px 10px",border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001",cursor:"pointer",minHeight:50}}
+            onClick={()=>setTab("meals")}>
+            <div style={{fontSize:9,color:"#55558a",fontWeight:700,textTransform:"uppercase",letterSpacing:.4,marginBottom:3}}>{type}</div>
+            {todayMeals[type]
+              ? <div style={{fontSize:12,color:"#ddd",lineHeight:1.3}}>{todayMeals[type]}</div>
+              : <div style={{fontSize:11,color:"#c0c8e0",fontStyle:"italic"}}>+ plan</div>}
+          </div>
+        ))}
+      </div>
+
+      <div style={{...s.secTitle,justifyContent:"space-between"}}>
+        <span>🎯 Daily Habits</span>
+        <button style={s.btnG} onClick={()=>setShowTaskForm(v=>!v)}>+ Add</button>
+      </div>
+      {showTaskForm&&(
+        <div style={{display:"flex",gap:7,marginBottom:9}}>
+          <input style={s.input} placeholder="New habit…" value={newTask}
+            onChange={e=>setNewTask(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addTask()} autoFocus/>
+          <button style={s.btn} onClick={addTask}>Add</button>
+        </div>
+      )}
+      {tasks.map(t=>{
+        const done=t.dates.includes(viewDate), streak=calcStreak(t.dates);
+        return (
+          <div key={t.id} style={{...s.card,...(done?s.cardDone:{})}} onClick={()=>toggleTask(t.id,viewDate)}>
+            <div style={{...s.check,...(done?s.checkDone:{})}}>{done&&<span style={{color:"#fff",fontSize:11}}>✓</span>}</div>
+            <span style={{...s.cardTxt,...(done?s.cardTxtD:{})}}>{t.text}</span>
+            {streak>1&&<span style={s.streak}>🔥{streak}</span>}
+            <button style={s.delBtn} onClick={e=>{e.stopPropagation();setTasks(p=>p.filter(x=>x.id!==t.id))}}>✕</button>
+          </div>
+        );
+      })}
+
+      <div style={{...s.secTitle,marginTop:6}}>💊 Medications</div>
+      {meds.map(m=>{
+        const done=m.dates.includes(viewDate);
+        return (
+          <div key={m.id} style={{...s.card,...(done?s.cardDone:{})}} onClick={()=>toggleMed(m.id,viewDate)}>
+            <div style={{...s.check,...(done?s.checkDone:{})}}>{done&&<span style={{color:"#fff",fontSize:11}}>✓</span>}</div>
+            <div style={{flex:1}}>
+              <div style={{...s.cardTxt,...(done?s.cardTxtD:{})}}>{m.name}</div>
+              <div style={{fontSize:10,color:"#55558a"}}>{m.dose} · {m.time}</div>
+            </div>
+            {calcStreak(m.dates)>1&&<span style={s.streak}>🔥{calcStreak(m.dates)}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Wellness Section ──────────────────────────────────────────────────────────
+function WellnessSection({ s, tasks, moods }) {
+  return (
+    <div>
+      <div style={s.secTitle}>💚 Wellness Log</div>
+      <div style={{background:"#ffffff",borderRadius:16,padding:13,marginBottom:11,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"}}>
+        <div style={{fontSize:10.5,color:"#8890aa",marginBottom:7}}>Last 7 days mood</div>
+        <div style={{display:"flex",gap:5,alignItems:"flex-end",height:42}}>
+          {Array.from({length:7},(_,i)=>{
+            const d=new Date(); d.setDate(d.getDate()-(6-i));
+            const key=d.toISOString().slice(0,10);
+            const val=moods[key]??-1;
+            return (
+              <div key={i} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2}}>
+                <div style={{width:"100%",background:val>=0?"#e07b00":"#e8ecf5",borderRadius:3,height:val>=0?`${(val+1)/5*38+4}px`:"5px",transition:"height .3s"}}/>
+                <div style={{fontSize:9,color:"#55558a"}}>{d.toLocaleDateString("en",{weekday:"narrow"})}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div style={s.secTitle}>📅 Habit Calendars</div>
+      {tasks.map(t=>{
+        const yr=new Date().getFullYear(), mo=new Date().getMonth();
+        const days=new Date(yr,mo+1,0).getDate();
+        const offset=new Date(yr,mo,1).getDay();
+        return (
+          <div key={t.id} style={{background:"#ffffff",borderRadius:14,padding:"11px 13px",marginBottom:7,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"}}>
+            <div style={{fontWeight:600,fontSize:13,marginBottom:7}}>{t.text} <span style={{color:"#e07b00",fontSize:10.5}}>🔥{calcStreak(t.dates)}</span></div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2}}>
+              {Array.from({length:offset},(_,i)=><div key={"e"+i}/>)}
+              {Array.from({length:days},(_,i)=>{
+                const d=`${yr}-${String(mo+1).padStart(2,"0")}-${String(i+1).padStart(2,"0")}`;
+                const done=t.dates.includes(d), isToday=d===today();
+                return <div key={i} style={{aspectRatio:"1",borderRadius:3,background:done?"#43aa8b":isToday?"#e8ecf5":"#f0f2f8",border:isToday?"1.5px solid #e07b00":"none"}}/>;
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Meds Section ──────────────────────────────────────────────────────────────
+function MedsSection({ s, meds, setMeds, toggleMed }) {
+  const [showMedForm, setShowMedForm] = useState(false);
+  const [newMed,      setNewMed]      = useState({name:"",dose:"",time:"Morning"});
+
+  const addMed = () => {
+    if (!newMed.name.trim()) return;
+    setMeds(p=>[...p,{id:Date.now(),...newMed,dates:[]}]);
+    setNewMed({name:"",dose:"",time:"Morning"}); setShowMedForm(false);
+  };
+
+  return (
+    <div>
+      <div style={{...s.secTitle,justifyContent:"space-between"}}>
+        <span>💊 Medications</span>
+        <button style={s.btnG} onClick={()=>setShowMedForm(v=>!v)}>+ Add</button>
+      </div>
+      {showMedForm&&(
+        <div style={{background:"#ffffff",borderRadius:16,padding:13,marginBottom:9,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"}}>
+          <div style={{display:"flex",flexDirection:"column",gap:7}}>
+            <input style={s.input} placeholder="Medication name" value={newMed.name} onChange={e=>setNewMed(p=>({...p,name:e.target.value}))}/>
+            <input style={s.input} placeholder="Dose (e.g. 500mg)" value={newMed.dose} onChange={e=>setNewMed(p=>({...p,dose:e.target.value}))}/>
+            <select style={s.input} value={newMed.time} onChange={e=>setNewMed(p=>({...p,time:e.target.value}))}>
+              {["Morning","Afternoon","Evening","Night","With meals"].map(t=><option key={t}>{t}</option>)}
+            </select>
+            <div style={{display:"flex",gap:7}}>
+              <button style={{...s.btn,flex:1}} onClick={addMed}>Save</button>
+              <button style={{...s.btnG,flex:1}} onClick={()=>setShowMedForm(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {meds.map(m=>{
+        const streak=calcStreak(m.dates);
+        return (
+          <div key={m.id} style={s.recCard}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+              <div>
+                <div style={{fontWeight:700,fontSize:14.5}}>{m.name}</div>
+                <div style={{color:"#8890aa",fontSize:11.5,marginTop:2}}>{m.dose} · {m.time}</div>
+              </div>
+              <div style={{display:"flex",gap:5,alignItems:"center"}}>
+                {streak>0&&<span style={s.streak}>🔥{streak}</span>}
+                <button style={s.delBtn} onClick={()=>setMeds(p=>p.filter(x=>x.id!==m.id))}>✕</button>
+              </div>
+            </div>
+            <div style={{display:"flex",gap:9,marginTop:9}}>
+              <div style={{flex:1,background:"#f4f6fa",borderRadius:9,padding:"7px 10px"}}>
+                <div style={{fontSize:16,fontWeight:800,color:"#e07b00"}}>{m.dates.length}</div>
+                <div style={{fontSize:9.5,color:"#55558a"}}>Total doses</div>
+              </div>
+              <div style={{flex:1,background:"#f4f6fa",borderRadius:9,padding:"7px 10px"}}>
+                <div style={{fontSize:16,fontWeight:800,color:"#43aa8b"}}>{streak}</div>
+                <div style={{fontSize:9.5,color:"#55558a"}}>Day streak</div>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Recipes Section ───────────────────────────────────────────────────────────
+function RecipesSection({ s, recipes, setRecipes, celebrate }) {
+  const [showRecipeForm, setShowRecipeForm] = useState(false);
+  const [newRecipe,      setNewRecipe]      = useState({title:"",cuisine:"",rating:5,notes:"",tags:""});
+
+  const addRecipe = () => {
+    if (!newRecipe.title.trim()) return;
+    const r={...newRecipe,id:Date.now(),date:today(),tags:newRecipe.tags.split(",").map(s=>s.trim()).filter(Boolean)};
+    setRecipes(p=>[r,...p]); setNewRecipe({title:"",cuisine:"",rating:5,notes:"",tags:""}); setShowRecipeForm(false);
+    celebrate(`"${r.title}" added! 🍽️`);
+  };
+
+  return (
+    <div>
+      <div style={{...s.secTitle,justifyContent:"space-between"}}>
+        <span>🍳 Recipe Book</span>
+        <button style={s.btnG} onClick={()=>setShowRecipeForm(v=>!v)}>+ Log</button>
+      </div>
+      {showRecipeForm&&(
+        <div style={{background:"#ffffff",borderRadius:16,padding:13,marginBottom:9,border:"1px solid #e2e6f0",boxShadow:"0 1px 4px #0001"}}>
+          <div style={{display:"flex",flexDirection:"column",gap:7}}>
+            <input style={s.input} placeholder="Recipe name *" value={newRecipe.title} onChange={e=>setNewRecipe(p=>({...p,title:e.target.value}))}/>
+            <input style={s.input} placeholder="Cuisine (e.g. Italian)" value={newRecipe.cuisine} onChange={e=>setNewRecipe(p=>({...p,cuisine:e.target.value}))}/>
+            <input style={s.input} placeholder="Tags (comma separated)" value={newRecipe.tags} onChange={e=>setNewRecipe(p=>({...p,tags:e.target.value}))}/>
+            <textarea style={{...s.input,resize:"none",height:65}} placeholder="Notes, tweaks, variations…" value={newRecipe.notes} onChange={e=>setNewRecipe(p=>({...p,notes:e.target.value}))}/>
+            <div style={{display:"flex",alignItems:"center",gap:7}}>
+              <span style={{fontSize:11.5,color:"#6666a0"}}>Rating:</span>
+              {[1,2,3,4,5].map(n=><span key={n} style={{fontSize:19,cursor:"pointer",opacity:newRecipe.rating>=n?1:.2}} onClick={()=>setNewRecipe(p=>({...p,rating:n}))}>⭐</span>)}
+            </div>
+            <div style={{display:"flex",gap:7}}>
+              <button style={{...s.btn,flex:1}} onClick={addRecipe}>Save Recipe</button>
+              <button style={{...s.btnG,flex:1}} onClick={()=>setShowRecipeForm(false)}>Cancel</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {recipes.length===0&&<div style={{color:"#bbb",fontSize:13,textAlign:"center",marginTop:36}}>No recipes yet! Log your first cook. 👨‍🍳</div>}
+      {recipes.map(r=>(
+        <div key={r.id} style={s.recCard}>
+          <div style={{display:"flex",justifyContent:"space-between"}}>
+            <div style={{fontWeight:700,fontSize:14.5}}>{r.title}</div>
+            <button style={s.delBtn} onClick={()=>setRecipes(p=>p.filter(x=>x.id!==r.id))}>✕</button>
+          </div>
+          <div style={{color:"#e07b00",fontSize:12.5,marginBottom:4}}>{"⭐".repeat(r.rating)}</div>
+          {r.cuisine&&<div style={{fontSize:11.5,color:"#6666a0",marginBottom:5}}>🌍 {r.cuisine}</div>}
+          {r.tags?.length>0&&<div style={{marginBottom:5}}>{r.tags.map(t=><span key={t} style={s.tag}>{t}</span>)}</div>}
+          {r.notes&&<div style={{fontSize:12,color:"#6670aa",marginTop:3}}>{r.notes}</div>}
+          <div style={{fontSize:10.5,color:"#aab0c8",marginTop:6}}>Cooked on {fmt(r.date)}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Stats Section ─────────────────────────────────────────────────────────────
+function StatsSection({ s, tasks, meds, moods, recipes, workoutLog, workoutProgram, mealPlan, grocery }) {
+  const best         = tasks.length?[...tasks].sort((a,b)=>calcStreak(b.dates)-calcStreak(a.dates))[0]:null;
+  const totalHabits  = tasks.reduce((sum,t)=>sum+t.dates.length,0);
+  const totalMeds    = meds.reduce((sum,m)=>sum+m.dates.length,0);
+  const moodVals     = Object.values(moods);
+  const avgMood      = moodVals.length?(moodVals.reduce((s,v)=>s+v,0)/moodVals.length).toFixed(1):"—";
+  const workoutCount = Object.values(workoutLog).filter(l=>l.completed).length;
+  const plannedMeals = Object.values(mealPlan).reduce((sum,d)=>sum+MEAL_TYPES.filter(t=>d[t]).length,0);
+
+  return (
+    <div>
+      <div style={s.secTitle}>📈 Your Progress</div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:7,marginBottom:12}}>
+        {[
+          {n:totalHabits, l:"Habit check-ins", i:"🎯"},
+          {n:workoutCount,l:"Workouts logged",  i:"💪"},
+          {n:plannedMeals,l:"Meals planned",    i:"🥗"},
+          {n:totalMeds,   l:"Meds logged",      i:"💊"},
+          {n:recipes.length,l:"Recipes cooked", i:"🍳"},
+          {n:avgMood,     l:"Avg mood",          i:"😊"},
+        ].map(({n,l,i})=>(
+          <div key={l} style={{...s.statCard,borderRadius:16,padding:13}}>
+            <div style={{fontSize:21}}>{i}</div>
+            <div style={{...s.statNum,fontSize:24,marginTop:5}}>{n}</div>
+            <div style={s.statLabel}>{l}</div>
+          </div>
+        ))}
+      </div>
+      {best&&(
+        <div style={{background:"linear-gradient(135deg,#fff8ee,#edfaf4)",borderRadius:16,padding:15,marginBottom:9,border:"1px solid #e0d8c0",textAlign:"center"}}>
+          <div style={{fontSize:28}}>🏆</div>
+          <div style={{fontWeight:700,fontSize:13.5,marginTop:5}}>Best Streak</div>
+          <div style={{color:"#e07b00",fontSize:24,fontWeight:800}}>{calcStreak(best.dates)} days</div>
+          <div style={{color:"#8890aa",fontSize:12}}>{best.text}</div>
+        </div>
+      )}
+      <div style={s.secTitle}>🎖️ Achievements</div>
+      {[
+        {icon:"🌱",title:"First Step",   desc:"Log your first habit",             done:totalHabits>=1},
+        {icon:"🔥",title:"On Fire",      desc:"3-day streak on any habit",        done:tasks.some(t=>calcStreak(t.dates)>=3)},
+        {icon:"💫",title:"Week Warrior", desc:"7-day streak on any habit",        done:tasks.some(t=>calcStreak(t.dates)>=7)},
+        {icon:"💪",title:"Iron Will",    desc:"Log 10 workouts",                  done:workoutCount>=10},
+        {icon:"🏋️",title:"Programmed",  desc:"Add exercises to 5 workout days",  done:Object.values(workoutProgram.days).filter(d=>d.exercises?.length>0).length>=5},
+        {icon:"🥗",title:"Meal Prepper", desc:"Plan 14 meals",                    done:plannedMeals>=14},
+        {icon:"🛒",title:"Grocery Pro",  desc:"Add 10 grocery items",             done:grocery.length>=10},
+        {icon:"🍽️",title:"Home Chef",    desc:"Log 5 recipes",                    done:recipes.length>=5},
+        {icon:"💊",title:"Consistent",   desc:"Log meds 7 days in a row",         done:meds.some(m=>calcStreak(m.dates)>=7)},
+        {icon:"😄",title:"Happy Days",   desc:"Log mood 5+ times",                done:Object.keys(moods).length>=5},
+      ].map(a=>(
+        <div key={a.title} style={{...s.card,opacity:a.done?1:.35,background:a.done?"#edfaf4":"#ffffff",border:a.done?"1px solid #284428":"1px solid #20203e"}}>
+          <span style={{fontSize:21}}>{a.icon}</span>
+          <div style={{flex:1}}>
+            <div style={{fontWeight:600,fontSize:13.5}}>{a.title}</div>
+            <div style={{fontSize:11,color:"#55558a"}}>{a.desc}</div>
+          </div>
+          {a.done&&<span style={{color:"#43aa8b",fontWeight:700,fontSize:11.5}}>✓ Earned</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// Main App — only manages state and routing, no JSX-heavy sections inline
+// ══════════════════════════════════════════════════════════════════════════════
+export default function App() {
+  const [tab,      setTab]      = useState("today");
+  const [showMore, setShowMore] = useState(false);
+  const [viewDate, setViewDate] = useState(today());
+  const [confetti, setConfetti] = useState(false);
+  const [toast,    setToast]    = useState(null);
+
+  const [tasks,          setTasks]          = useStorage("tasks_v1", [
+    {id:1,text:"Morning workout",    category:"fitness",     dates:[]},
+    {id:2,text:"Drink 8 glasses of water",category:"wellness",dates:[]},
+    {id:3,text:"Meditate 10 min",   category:"mindfulness", dates:[]},
+    {id:4,text:"Read 20 pages",     category:"learning",    dates:[]},
+  ]);
+  const [moods,          setMoods]          = useStorage("moods_v1", {});
+  const [meds,           setMeds]           = useStorage("meds_v1", [
+    {id:1,name:"Vitamin D",dose:"1000 IU",  time:"Morning",dates:[]},
+    {id:2,name:"Omega-3", dose:"1 capsule", time:"Evening",dates:[]},
+  ]);
+  const [recipes,        setRecipes]        = useStorage("recipes_v1", []);
+  const [workoutProgram, setWorkoutProgram] = useStorage("workout_prog_v2", {
+    programName:"My Program",
+    days:{
+      Sun:{focus:"Rest",     exercises:[]},
+      Mon:{focus:"Push",     exercises:[]},
+      Tue:{focus:"Pull",     exercises:[]},
+      Wed:{focus:"Legs",     exercises:[]},
+      Thu:{focus:"Core",     exercises:[]},
+      Fri:{focus:"Full Body",exercises:[]},
+      Sat:{focus:"Cardio",   exercises:[]}
+    }
+  });
+  const [workoutLog, setWorkoutLog] = useStorage("workout_log_v1", {});
+  const [mealPlan,   setMealPlan]   = useStorage("meal_plan_v1",   {});
+  const [grocery,    setGrocery]    = useStorage("grocery_v1",     []);
+
+  const s = makeStyles();
+
+  const celebrate = useCallback((msg)=>{ setConfetti(true); setToast(msg); }, []);
+
+  const toggleTask = useCallback((id, dateOverride) => {
+    setTasks(prev => prev.map(t => {
+      if (t.id!==id) return t;
+      const td=dateOverride||today(), done=t.dates.includes(td);
+      const dates=done?t.dates.filter(d=>d!==td):[...t.dates,td];
+      if (!done) {
+        const streak=calcStreak(dates);
+        if      (streak===30) celebrate("30-DAY STREAK! 🚀");
+        else if (streak===7)  celebrate(`7-day streak: "${t.text}" 🔥`);
+        else if (streak===3)  celebrate("3 days in a row! 💪");
+        else                  celebrate(`"${t.text}" done! ✓`);
+      }
+      return {...t, dates};
+    }));
+  }, [celebrate]);
+
+  const toggleMed = useCallback((id, dateOverride) => {
+    setMeds(prev => prev.map(m => {
+      if (m.id!==id) return m;
+      const td=dateOverride||today(), done=m.dates.includes(td);
+      const dates=done?m.dates.filter(d=>d!==td):[...m.dates,td];
+      if (!done) celebrate(`${m.name} logged! 💊`);
+      return {...m, dates};
+    }));
+  }, [celebrate]);
+
+  const logWorkout = useCallback((date) => {
+    const cur=workoutLog[date];
+    const completed=!cur?.completed;
+    setWorkoutLog(p=>({...p,[date]:{...(cur||{}),completed}}));
+    if (completed) celebrate("Workout crushed! 💪🔥");
+  }, [workoutLog, celebrate]);
+
+  const todayMood    = moods[today()] ?? null;
+  const todayDone    = tasks.filter(t=>t.dates.includes(today())).length;
+  const todayWorkout = workoutLog[today()]?.completed;
+
+  const activeMoreTab = MORE_TABS.find(t=>t.id===tab);
+
+  // Shared props bundles
+  const sharedProps = { s, celebrate };
+
+  return (
+    <div style={s.app}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700;9..40,800&display=swap');
+        *{box-sizing:border-box;margin:0;padding:0}
+        input::placeholder,textarea::placeholder{color:#2a2a50}
+        select option{background:#13132a}
+        ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:#30306a;border-radius:2px}
+      `}</style>
+
+      <Confetti active={confetti} onDone={()=>setConfetti(false)}/>
+      {toast&&<Toast msg={toast} onClose={()=>setToast(null)}/>}
+
+      {showMore&&(
+        <Modal title="More Sections" onClose={()=>setShowMore(false)}>
+          <div style={{display:"flex",flexDirection:"column",gap:7}}>
+            {MORE_TABS.map(t=>(
+              <button key={t.id} style={{...s.card,justifyContent:"flex-start",cursor:"pointer"}}
+                onClick={()=>{setTab(t.id);setShowMore(false);}}>
+                <span style={{fontSize:22}}>{t.icon}</span>
+                <span style={{fontWeight:600,fontSize:15}}>{t.label}</span>
+                <span style={{marginLeft:"auto",color:"#ccc"}}>›</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+
+      {/* Header */}
+      <div style={s.header}>
+        <div style={s.greeting}>
+          {new Date().getHours()<12?"Good morning ☀️":new Date().getHours()<17?"Good afternoon 🌤️":"Good evening 🌙"}
+        </div>
+        <div style={s.subtext}>{new Date().toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"})}</div>
+        <div style={s.statsRow}>
+          <div style={s.statCard}><div style={s.statNum}>{todayDone}/{tasks.length}</div><div style={s.statLabel}>Habits</div></div>
+          <div style={s.statCard}><div style={s.statNum}>{todayWorkout?"✅":"—"}</div><div style={s.statLabel}>Workout</div></div>
+          <div style={s.statCard}><div style={s.statNum}>{MEAL_TYPES.filter(t=>mealPlan[today()]?.[t]).length}/4</div><div style={s.statLabel}>Meals</div></div>
+          <div style={s.statCard}><div style={s.statNum}>{todayMood!==null?MOODS[todayMood]:"—"}</div><div style={s.statLabel}>Mood</div></div>
+        </div>
+      </div>
+
+      {/* Content */}
+      <div style={s.content}>
+        {tab==="today"    && <TodaySection    {...sharedProps} tasks={tasks} setTasks={setTasks} meds={meds} moods={moods} setMoods={setMoods} workoutProgram={workoutProgram} workoutLog={workoutLog} logWorkout={logWorkout} mealPlan={mealPlan} setMealPlan={setMealPlan} toggleTask={toggleTask} toggleMed={toggleMed} setTab={setTab} viewDate={viewDate} setViewDate={setViewDate} grocery={grocery}/>}
+        {tab==="workout"  && <WorkoutSection  {...sharedProps} workoutProgram={workoutProgram} setWorkoutProgram={setWorkoutProgram} workoutLog={workoutLog} logWorkout={logWorkout}/>}
+        {tab==="meals"    && <MealsSection    {...sharedProps} mealPlan={mealPlan} setMealPlan={setMealPlan} grocery={grocery} setGrocery={setGrocery}/>}
+        {tab==="wellness" && <WellnessSection {...sharedProps} tasks={tasks} moods={moods}/>}
+        {tab==="meds"     && <MedsSection     {...sharedProps} meds={meds} setMeds={setMeds} toggleMed={toggleMed}/>}
+        {tab==="recipes"  && <RecipesSection  {...sharedProps} recipes={recipes} setRecipes={setRecipes}/>}
+        {tab==="stats"    && <StatsSection    {...sharedProps} tasks={tasks} meds={meds} moods={moods} recipes={recipes} workoutLog={workoutLog} workoutProgram={workoutProgram} mealPlan={mealPlan} grocery={grocery}/>}
+      </div>
+
+      {/* Bottom Nav */}
+      <nav style={s.tabs}>
+        {TABS.map(t=>{
+          const isActive = t.id==="more"?!!activeMoreTab:tab===t.id;
+          const label    = t.id==="more"&&activeMoreTab?activeMoreTab.label:t.label;
+          const icon     = t.id==="more"&&activeMoreTab?activeMoreTab.icon:t.icon;
+          return (
+            <button key={t.id} style={{...s.tab,...(isActive?s.tabActive:{})}}
+              onClick={()=>{ if(t.id==="more") setShowMore(true); else setTab(t.id); }}>
+              <span style={{fontSize:18}}>{icon}</span>
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
